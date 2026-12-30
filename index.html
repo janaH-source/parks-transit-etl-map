@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parks & Transit Map</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+body { margin:0; font-family:system-ui,sans-serif; }
+#map { position:fixed; inset:0; }
+#panel { position:fixed; top:10px; left:10px; max-width:260px; background:#fff; color:#222; padding:10px; border-radius:8px; box-shadow:0 2px 8px #0004; }
+h1 { font-size:16px; margin:0 0 6px; }
+label { display:block; padding:3px 0; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+<h1>Parks &amp; Transit</h1>
+<label><input type="checkbox" value="parks" checked> <span style="color:#2e8b57">■</span> Parks</label>
+<label><input type="checkbox" value="bus" checked> <span style="color:#1f6feb">●</span> Bus stops</label>
+<label><input type="checkbox" value="rail" checked> <span style="color:#c0392b">●</span> Rail stations</label>
+<div id="status">Loading…</div>
+</div>
+<script>
+// Change these two lines for another city: [longitude, latitude]
+const CENTER = [-87.6298, 41.8827];
+const ZOOM = 14;
+const statusBox = document.getElementById('status');
+window.addEventListener('error', e => { statusBox.textContent = 'Error: ' + e.message; });
+const map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER, zoom: ZOOM });
+function popup(e, text) { new maplibregl.Popup().setLngLat(e.lngLat).setText(text).addTo(map); }
+
+map.on('load', async () => {
+  const near = '(around:1500,' + CENTER[1] + ',' + CENTER[0] + ')';
+  const query = '[out:json][timeout:25];(way["leisure"="park"]' + near +
+    ';node["highway"="bus_stop"]' + near + ';node["railway"="station"]' + near + ';);out geom;';
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: query }) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const items = (await res.json()).elements;
+    const groups = { parks: [], bus: [], rail: [] };
+    for (const item of items) {
+      const tags = item.tags || {};
+      const name = tags.name || 'Unnamed';
+      if (item.type === 'way') {
+        const ring = item.geometry.map(p => [p.lon, p.lat]);
+        if (ring.length > 3) groups.parks.push({ type: 'Feature', properties: { name }, geometry: { type: 'Polygon', coordinates: [ring] } });
+      } else {
+        const key = tags.highway === 'bus_stop' ? 'bus' : 'rail';
+        groups[key].push({ type: 'Feature', properties: { name }, geometry: { type: 'Point', coordinates: [item.lon, item.lat] } });
+      }
+    }
+    for (const [id, features] of Object.entries(groups)) {
+      map.addSource(id, { type: 'geojson', data: { type: 'FeatureCollection', features } });
+      map.addLayer(id === 'parks'
+        ? { id, type: 'fill', source: id, paint: { 'fill-color': '#2e8b57', 'fill-opacity': 0.5 } }
+        : { id, type: 'circle', source: id, paint: { 'circle-radius': id === 'rail' ? 8 : 5, 'circle-color': id === 'rail' ? '#c0392b' : '#1f6feb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } });
+      map.on('click', id, e => popup(e, e.features[0].properties.name));
+    }
+    document.querySelectorAll('input').forEach(box => box.addEventListener('change', () =>
+      map.setLayoutProperty(box.value, 'visibility', box.checked ? 'visible' : 'none')));
+    statusBox.textContent = groups.parks.length + ' parks, ' + groups.bus.length + ' bus stops, ' + groups.rail.length + ' stations';
+  } catch (error) {
+    statusBox.textContent = 'Could not load data: ' + error.message + '. Wait a minute and reload.';
+  }
+});
+</script>
+</body>
+</html>
